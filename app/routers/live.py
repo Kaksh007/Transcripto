@@ -1,20 +1,18 @@
-"""WebSocket: browser microphone -> FastAPI -> speech-to-text engine -> live transcript back.
+"""WebSocket: browser microphone -> FastAPI -> Swift (faster-whisper) -> live transcript back.
 
-Protocol (browser side), the same for every engine:
-  server -> {"type": "ready", "engine": "whisper"}   start sending audio
+Protocol:
+  server -> {"type": "ready"}                          start sending audio
   (connect with ?append_to=<id> to add this recording to an existing transcription)
-  client -> binary frames                             16 kHz mono Int16 little-endian PCM
-  server -> {"type": "partial", "text": "..."}        full transcript so far (sent on every update)
-  client -> {"type": "stop"}                          user pressed Stop
-  server -> {"type": "saved", "item": {...}}          transcript stored in the database
-  server -> {"type": "empty"}                         nothing was recognised, nothing saved
-  server -> {"type": "error", "message": "..."}       anything went wrong
+  client -> binary frames                              16 kHz mono Int16 little-endian PCM
+  server -> {"type": "partial", "text": "...",         full transcript so far; segments mark which
+             "segments": [{"text", "final"}]}          sentences are finished (final) or a live preview
+  client -> {"type": "stop"}                           user pressed Stop
+  server -> {"type": "saved", "item": {...}}           transcript stored in the database
+  server -> {"type": "empty"}                          nothing was recognised, nothing saved
+  server -> {"type": "error", "message": "..."}        anything went wrong
 
-Engines:
-  whisper  self-hosted Oriserve/Whisper-Hindi2Hinglish-Swift via faster-whisper (default, hosting)
-  hybrid   Swift live + Srota (qwen3-asr-0.6b-hinglish) rewrites each finished sentence into
-           Devanagari + English (local; partial messages then carry per-sentence "segments")
-  gemini   Gemini Live API relay (needs GEMINI_API_KEY)
+Whisper transcribes whole clips, so the segmenter re-transcribes the sentence in progress about
+once a second (live preview) and finalises it at each pause.
 """
 
 import asyncio
@@ -28,21 +26,15 @@ from starlette.concurrency import run_in_threadpool
 from .. import crud, schemas
 from ..config import Settings, get_settings
 from ..db import SessionLocal
-from ..services import srota_engine, whisper_engine
-from ..services.gemini_live import open_transcriber
+from ..services import whisper_engine
 from ..services.segmenter import UtteranceSegmenter
 
 router = APIRouter()
 log = logging.getLogger("live")
 
-# Gemini: after Stop, keep reading transcription until it has been quiet for FLUSH_IDLE_SECONDS
-# (it delivers the last words a second or two after the audio ends), capped at FLUSH_MAX_SECONDS.
-FLUSH_IDLE_SECONDS = 1.5
-FLUSH_MAX_SECONDS = 6.0
-
 
 class Session:
-    """Per-connection state shared by the engine handlers."""
+    """Per-connection state."""
 
     def __init__(self, ws: WebSocket, settings: Settings):
         self.ws = ws
@@ -115,97 +107,46 @@ def _save(text: str, duration: float, append_to: int | None = None) -> dict:
         return schemas.TranscriptionRead.model_validate(obj).model_dump(mode="json")
 
 
-# ------------------------------------------------------------------------------- whisper / hybrid
-async def _run_whisper(s: Session, refine: bool = False) -> None:
-    """Swift transcribes live. With refine=True (hybrid), Srota re-transcribes every finished
-    sentence in the background and the improved text replaces Swift's when it is ready."""
+async def _transcribe_session(s: Session) -> None:
+    """Live preview of the sentence in progress + one final pass per finished sentence."""
     settings = s.settings
-    if not whisper_engine.model_available(settings):
-        await s.send({"type": "error", "message": f"Whisper model not found at '{settings.whisper_model}'."})
-        return
-    if refine and not srota_engine.dependencies_available():
-        await s.send({"type": "error", "message": "Hybrid mode needs the local extras: pip install -r requirements-local.txt"})
-        return
-
     seg = UtteranceSegmenter()
-    sentences: list[dict] = []  # {"text": str, "final": bool}; final = no further change coming
-    refine_queue: asyncio.Queue = asyncio.Queue()
+    sentences: list[str] = []
     wake = asyncio.Event()
     stopping = False
 
-    def full_text() -> str:
-        return " ".join(x["text"] for x in sentences if x["text"])
-
     async def emit(preview: str = "") -> None:
-        s.text = full_text()
-        segments = [dict(x) for x in sentences if x["text"]]
+        s.text = " ".join(sentences)
+        segments = [{"text": t, "final": True} for t in sentences]
         if preview:
             segments.append({"text": preview, "final": False})
-        await s.send({
-            "type": "partial",
-            "text": " ".join(x["text"] for x in segments),
-            "segments": segments,
-            "pending": sum(1 for x in sentences if not x["final"]),
-        })
+        await s.send({"type": "partial", "text": " ".join(x["text"] for x in segments), "segments": segments})
 
-    async def worker() -> None:  # Swift: live previews + one final pass per sentence
+    async def worker() -> None:
         while True:
             await wake.wait()
             wake.clear()
             while True:
-                if seg.utterance_ready:
-                    audio = seg.take_utterance()
-                    text = await whisper_engine.transcribe(settings, audio)
+                if seg.utterance_ready:  # finished sentence: final transcription
+                    text = await whisper_engine.transcribe(settings, seg.take_utterance())
                     if text:
-                        wants_refine = refine and seg.last_speech_seconds >= settings.srota_min_seconds
-                        sentences.append({"text": text, "final": not wants_refine})
-                        if wants_refine:
-                            refine_queue.put_nowait((len(sentences) - 1, audio))
+                        sentences.append(text)
                     await emit()
-                elif seg.preview_ready:
+                elif seg.preview_ready:  # sentence in progress: live preview
                     await emit(await whisper_engine.transcribe(settings, seg.snapshot()))
                 else:
                     break
             if stopping:
                 return
 
-    refine_available = True
-
-    async def refiner() -> None:  # Srota: replace finished sentences with mixed-script text
-        nonlocal refine_available
-        while True:
-            item = await refine_queue.get()
-            if item is None:
-                return
-            index, audio = item
-            swift_text = sentences[index]["text"]
-            text = ""
-            if refine_available:
-                try:
-                    text = await srota_engine.transcribe(settings, audio)
-                except Exception as exc:  # noqa: BLE001 - keep Swift's text if Srota fails
-                    # e.g. ZeroGPU quota reached or queue timeout: don't retry every sentence
-                    log.warning("Srota refinement failed, keeping fast text for this session: %s", exc)
-                    refine_available = False
-                    await s.send({
-                        "type": "info",
-                        "message": "The Hindi + English pass is unavailable right now, so the fast transcript is kept.",
-                    })
-            if text and not srota_engine.looks_hallucinated(text, swift_text):
-                sentences[index]["text"] = text
-            sentences[index]["final"] = True
-            await emit()
-
     async def on_audio(pcm: bytes) -> None:
         seg.feed(pcm)
         if seg.utterance_ready or seg.preview_ready:
             wake.set()
 
-    await s.send({"type": "ready", "engine": "hybrid" if refine else "whisper"})
+    await s.send({"type": "ready"})
     worker_task = asyncio.create_task(worker())
     receive_task = asyncio.create_task(s.receive_audio(on_audio))
-    refine_task = asyncio.create_task(refiner()) if refine else None
-    tasks = [t for t in (worker_task, receive_task, refine_task) if t]
     try:
         done, _ = await asyncio.wait(
             {worker_task, receive_task}, timeout=settings.max_session_seconds, return_when=asyncio.FIRST_COMPLETED
@@ -219,77 +160,12 @@ async def _run_whisper(s: Session, refine: bool = False) -> None:
         stopping = True
         seg.finish()
         wake.set()
-        await worker_task  # Swift transcribes whatever is left
-        if refine_task:
-            refine_queue.put_nowait(None)
-            await refine_task  # wait for Srota to finish the remaining sentences
+        await worker_task  # transcribes whatever is left
     finally:
-        for task in tasks:
+        for task in (worker_task, receive_task):
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-    s.text = full_text()
-
-
-async def _run_hybrid(s: Session) -> None:
-    await _run_whisper(s, refine=True)
-
-
-# ------------------------------------------------------------------------------- gemini
-async def _run_gemini(s: Session) -> None:
-    settings = s.settings
-    if not settings.gemini_api_key:
-        await s.send({"type": "error", "message": "GEMINI_API_KEY is not configured on the server."})
-        return
-
-    parts: list[str] = []
-    last_fragment_at = 0.0
-
-    async with open_transcriber(settings) as transcriber:
-        await s.send({"type": "ready", "engine": "gemini"})
-
-        async def pump_audio() -> None:
-            await s.receive_audio(transcriber.send_audio)
-            await transcriber.end_audio()
-
-        async def pump_text() -> None:
-            nonlocal last_fragment_at
-            async for fragment in transcriber.transcripts():
-                parts.append(fragment)
-                last_fragment_at = time.monotonic()
-                s.text = "".join(parts).strip()
-                await s.send({"type": "partial", "text": s.text})
-
-        audio_task = asyncio.create_task(pump_audio())
-        text_task = asyncio.create_task(pump_text())
-        try:
-            done, _ = await asyncio.wait(
-                {audio_task, text_task}, timeout=settings.max_session_seconds, return_when=asyncio.FIRST_COMPLETED
-            )
-            if text_task in done:
-                text_task.result()  # re-raise Gemini errors
-            if audio_task in done:
-                audio_task.result()
-            else:
-                await s.send({"type": "info", "message": "Maximum session length reached."})
-                s.stopped_at = time.monotonic()
-                await transcriber.end_audio()
-            # Let the last words arrive before closing the Gemini session.
-            flush_start = time.monotonic()
-            while not text_task.done():
-                now = time.monotonic()
-                if now - max(flush_start, last_fragment_at) >= FLUSH_IDLE_SECONDS:
-                    break
-                if now - flush_start >= FLUSH_MAX_SECONDS:
-                    break
-                await asyncio.sleep(0.1)
-        finally:
-            for task in (audio_task, text_task):
-                task.cancel()
-            await asyncio.gather(audio_task, text_task, return_exceptions=True)
-    s.text = "".join(parts).strip()
-
-
-ENGINES = {"whisper": _run_whisper, "hybrid": _run_hybrid, "gemini": _run_gemini}
+        await asyncio.gather(worker_task, receive_task, return_exceptions=True)
+    s.text = " ".join(sentences)
 
 
 @router.websocket("/ws/transcribe")
@@ -297,16 +173,15 @@ async def transcribe(ws: WebSocket):
     await ws.accept()
     settings = get_settings()
     s = Session(ws, settings)
-    handler = ENGINES.get(settings.stt_engine.lower())
     # "Continue" in the UI reconnects with ?append_to=<id> to extend that saved transcript.
     raw_append = ws.query_params.get("append_to", "")
     append_to = int(raw_append) if raw_append.isdigit() else None
 
-    if handler is None:
-        await s.send({"type": "error", "message": f"Unknown STT_ENGINE '{settings.stt_engine}'."})
+    if not whisper_engine.model_available(settings):
+        await s.send({"type": "error", "message": f"Whisper model not found at '{settings.whisper_model}'."})
     else:
         try:
-            await handler(s)
+            await _transcribe_session(s)
         except Exception as exc:  # noqa: BLE001 - report every failure to the client
             log.exception("Live transcription failed")
             await s.send({"type": "error", "message": f"Transcription failed: {exc}"})

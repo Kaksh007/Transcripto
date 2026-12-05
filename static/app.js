@@ -1,8 +1,5 @@
 "use strict";
 
-// Backend location. Empty = same origin. Set window.APP_CONFIG.apiBase in config.js when the
-// frontend is hosted separately (e.g. Vercel) from the backend (e.g. Hugging Face Spaces).
-const API_BASE = ((window.APP_CONFIG && window.APP_CONFIG.apiBase) || "").replace(/\/$/, "");
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -42,9 +39,7 @@ const liveMsg = $("#liveMsg");
 const copyBtn = $("#copyBtn");
 const listenBtn = $("#listenBtn");
 const doneActions = $("#doneActions");
-const engineBadge = $("#engineBadge");
 
-let engine = "whisper";
 let rec = null;          // the recording in progress
 let savedItem = null;    // last saved transcription; "Continue" appends to it
 let prefixText = "";     // text already saved, shown before new speech when continuing
@@ -194,10 +189,9 @@ async function startRecording({ append }) {
   const node = new AudioWorkletNode(ctx, "pcm-downsampler");
   source.connect(node);
 
-  const base = new URL(API_BASE || location.origin);
-  const proto = base.protocol === "https:" ? "wss" : "ws";
+  const proto = location.protocol === "https:" ? "wss" : "ws";
   const query = append && savedItem ? `?append_to=${savedItem.id}` : "";
-  const ws = new WebSocket(`${proto}://${base.host}/ws/transcribe${query}`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws/transcribe${query}`);
   ws.binaryType = "arraybuffer";
 
   const current = { ws, ctx, stream, node, startedAt: 0, timerId: 0, ready: false, queue: [], stopping: false, finished: false };
@@ -229,15 +223,12 @@ function handleMessage(current, msg) {
       current.queue = [];
       current.startedAt = Date.now();
       current.timerId = setInterval(() => updateTimer(current), 250);
-      setState("listening", msg.engine === "hybrid" ? "Listening… (high-quality mode)" : "Listening…");
+      setState("listening", "Listening…");
       break;
 
     case "partial":
       lastSegments = msg.segments || [{ text: msg.text, final: false }];
       renderTranscript({ cursor: !current.stopping });
-      if (current.stopping && msg.pending) {
-        statusEl.textContent = `Polishing ${msg.pending} sentence${msg.pending === 1 ? "" : "s"}…`;
-      }
       break;
 
     case "info":
@@ -334,28 +325,6 @@ async function copyTranscript() {
   }, 1800);
 }
 
-// ---------------------------------------------------------------- engine badge
-(async () => {
-  try {
-    const health = await (await fetch(`${API_BASE}/api/health`)).json();
-    engine = health.engine;
-    const labels = {
-      whisper: "Fast mode · EN",
-      hybrid: "हिंदी + English",
-      gemini: "Gemini Live",
-    };
-    engineBadge.textContent = labels[engine] || engine;
-    engineBadge.title = {
-      whisper: "Swift model: fast, romanised Hinglish",
-      hybrid: "Swift live preview, then Srota rewrites each sentence in Devanagari + English",
-      gemini: "Gemini Live API",
-    }[engine] || "";
-    engineBadge.hidden = false;
-  } catch {
-    /* badge is optional */
-  }
-})();
-
 setState("idle");
 
 // ---------------------------------------------------------------- history dashboard (CRUD)
@@ -376,7 +345,7 @@ prevBtn.addEventListener("click", () => { page -= 1; loadHistory(); });
 nextBtn.addEventListener("click", () => { page += 1; loadHistory(); });
 
 async function api(path, options = {}) {
-  const res = await fetch(API_BASE + path, { headers: { "Content-Type": "application/json" }, ...options });
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${res.status})`);

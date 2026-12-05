@@ -1,28 +1,28 @@
 # Transcripto
 
-Real-time **Hindi + English (Hinglish)** speech-to-text in the browser. Speak naturally, watch the words appear live, and manage your transcripts from a built-in history with search, edit, copy, read-aloud and delete.
+Real-time **Hindi + English (Hinglish)** speech-to-text in the browser. Speak naturally, watch the words appear live, and manage your transcripts in a built-in history with search, edit, copy, read-aloud and delete.
 
-**Live demo:** _add your Hugging Face Space URL here_
+**Live demo:** _add the deployed URL here_
 
 ## How it works
 
 ```
 Browser mic ──► AudioWorklet (16 kHz Int16 PCM, 100 ms chunks)
             ──► WebSocket /ws/transcribe (FastAPI)
-                   ──► faster-whisper (Swift int8, CPU)
-            ◄── partial transcripts streamed back
-Stop ──► sentence finalised ──► saved to PostgreSQL
+                   ──► Swift model via faster-whisper (int8, CPU)
+            ◄── live transcript streamed back
+Stop ──► saved to PostgreSQL (or SQLite locally)
 History ──► REST /api/transcriptions (list / search / create / edit / delete)
-▶ Listen ──► browser speechSynthesis (Hindi + English voices)
+▶ Listen ──► browser speechSynthesis
 ```
 
-Whisper doesn't stream word-by-word, so the server re-transcribes the sentence in progress every ~0.8 s for a live preview and finalises on each ~0.6 s pause.
+Whisper transcribes whole clips rather than streaming words, so the server re-transcribes the sentence in progress about once a second for a live preview and finalises it at each pause (~0.6 s). Output is romanised Hinglish, e.g. *"Aaj ka weather bahut accha hai, let's go outside"*.
 
 ## Stack
 
 - **Backend:** Python 3.12 · FastAPI · WebSockets · SQLAlchemy 2 · PostgreSQL
-- **Speech-to-text:** [Oriserve/Whisper-Hindi2Hinglish-Swift](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Swift) (Whisper Base fine-tuned on Indian Hindi/English, Apache-2.0) via [faster-whisper](https://github.com/SYSTRAN/faster-whisper) in int8 on CPU
-- **Text-to-speech (read-aloud):** browser `speechSynthesis` (Hindi + Indian-English voices)
+- **Speech-to-text:** [Oriserve/Whisper-Hindi2Hinglish-Swift](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Swift) (Whisper Base fine-tuned on Indian Hindi/English, Apache-2.0) via [faster-whisper](https://github.com/SYSTRAN/faster-whisper), int8 on CPU
+- **Read-aloud:** browser `speechSynthesis`
 - **Frontend:** vanilla JS + AudioWorklet, no build step
 - **Packaging:** Docker
 
@@ -30,19 +30,18 @@ Whisper doesn't stream word-by-word, so the server re-transcribes the sentence i
 
 ```
 app/
-  main.py                     FastAPI app + static mount
+  main.py                     FastAPI app, static files, model preload
   config.py                   settings from env / .env
   db.py, models.py            SQLAlchemy engine + Transcription model
   schemas.py, crud.py         Pydantic schemas + DB helpers
   routers/transcriptions.py   REST CRUD
-  routers/live.py             WebSocket live-transcription relay
+  routers/live.py             WebSocket live transcription
   services/whisper_engine.py  faster-whisper loading + inference
-  services/segmenter.py       splits the mic stream into utterances
+  services/segmenter.py       splits the mic stream into sentences
 static/                       index.html, app.js, player.js, styles.css, pcm-worklet.js
-tests/test_api.py             CRUD, segmenter and WebSocket tests (19 cases)
-run.py                        entry point for Hugging Face Spaces (python run.py)
-app/services/srota_zerogpu.py Srota on the ZeroGPU GPU (hosted hybrid mode)
-scripts/deploy_space.py       builds and uploads the Space
+tests/test_api.py             CRUD, segmenter and WebSocket tests
+run.py                        start the server (python run.py)
+scripts/deploy_space.py       upload to a Hugging Face Space
 Dockerfile, docker-compose.yml
 ```
 
@@ -55,14 +54,12 @@ Dockerfile, docker-compose.yml
 | POST | `/api/transcriptions` | Create `{title, text}` |
 | PUT | `/api/transcriptions/{id}` | Update `{title?, text?}` |
 | DELETE | `/api/transcriptions/{id}` | Delete |
-| WS | `/ws/transcribe` | Live transcription (binary PCM in, JSON out) |
+| WS | `/ws/transcribe` | Live transcription (binary PCM in, JSON out); `?append_to=<id>` continues a saved transcript |
 | GET | `/api/health` | Health check |
 
 Interactive docs at `/docs`.
 
 ## Run locally
-
-Clone the repo, then either use Docker (recommended, matches the deployed image) or run directly with Python.
 
 ### With Docker (app + PostgreSQL)
 
@@ -70,7 +67,7 @@ Clone the repo, then either use Docker (recommended, matches the deployed image)
 docker compose up --build
 ```
 
-The image downloads and converts the Swift model during the build (~1 minute). Open **http://localhost:8000**.
+The image downloads and converts the Swift model during the build. Open **http://localhost:8000**.
 
 ### Without Docker
 
@@ -78,92 +75,53 @@ The image downloads and converts the Swift model during the build (~1 minute). O
 python -m venv .venv
 .venv\Scripts\activate                  # Windows
 # source .venv/bin/activate              # macOS / Linux
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 # One-time: download and convert the Swift model into models/swift-ct2-int8
-pip install torch --index-url https://download.pytorch.org/whl/cpu transformers ctranslate2
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install transformers ctranslate2
 ct2-transformers-converter --model Oriserve/Whisper-Hindi2Hinglish-Swift \
   --output_dir models/swift-ct2-int8 --quantization int8 \
   --copy_files tokenizer.json preprocessor_config.json
 
-uvicorn app.main:app --reload
+python run.py                           # http://localhost:7860
 ```
 
-The default `DATABASE_URL` is SQLite, so Postgres isn't required for local development.
+The default database is SQLite, so Postgres isn't needed locally. Run the tests with `pytest`.
 
-Run the tests with `pytest`.
+## Deploy
 
-### Best-quality local mode (optional)
+The app is one Docker image (or `python run.py`) plus a PostgreSQL database.
 
-Set `STT_ENGINE=hybrid` to have Swift show words live and have [Srota](https://huggingface.co/moorlee/qwen3-asr-0.6b-hinglish) rewrite each finished sentence as **Hindi in Devanagari + English in Latin**. Needs more RAM (~4 GB) and adds `qwen-asr` + torch:
+### Database: Neon
+
+1. Create a project at <https://neon.tech> with only **Postgres database** enabled.
+2. Copy the connection string from **Connect**: `postgresql://user:password@ep-xxx.neon.tech/neondb?sslmode=require`.
+3. Set it as `DATABASE_URL` on the host. Tables are created on first start.
+
+### App: Hugging Face Space
+
+Hugging Face currently offers CPU Spaces to PRO accounts.
 
 ```bash
-pip install -r requirements-local.txt --extra-index-url https://download.pytorch.org/whl/cpu
+hf auth login                                                         # write token
+python scripts/deploy_space.py --space <user>/transcripto --set-db-secret
 ```
 
-The first start downloads Srota (~1.6 GB). The hosted Space uses the same mode, with Srota on a GPU.
+The script uploads only the app, the frontend and the converted model, stores `DATABASE_URL` as a Space secret, and prints the build-log link and app URL.
 
-## Deploy — Hugging Face Spaces (free) + Neon
+### App: any Docker host
 
-| | Local | Deployed |
-|---|---|---|
-| App | `uvicorn` or `docker compose` | Hugging Face Space (Gradio SDK, free **ZeroGPU** hardware) running `run.py` |
-| Database | SQLite or the Postgres container | [Neon](https://neon.tech) managed Postgres |
-| Config | `.env` | Space secret `DATABASE_URL` |
-
-Free CPU Spaces now need a PRO plan, so the Space runs on free **ZeroGPU** hardware in `hybrid` mode:
-
-- Swift runs on the Space's CPU for the live text, exactly as locally.
-- Each finished sentence is re-transcribed by Srota on a GPU (`app/services/srota_zerogpu.py`, a
-  `@spaces.GPU` function), giving Hindi in Devanagari + English in Latin script.
-- GPU time comes from each visitor's ZeroGPU quota. If it runs out, the session keeps Swift's text and
-  says so; recording never stops.
-
-`run.py` starts this FastAPI app (page, REST API and WebSocket) on the Space's port; there is no Gradio UI.
-The converted Swift model is uploaded with the code; Srota is downloaded from the Hub on first start.
-
-### 1. Neon
-
-1. Create a project at <https://neon.tech> with only **Postgres database** enabled (region: Singapore is closest to India).
-2. Copy the connection string from **Connect** — it looks like `postgresql://user:password@ep-xxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`.
-
-### 2. Hugging Face Space
-
-1. Create a **write** token at <https://huggingface.co/settings/tokens> and log in once:
-   ```bash
-   hf auth login
-   ```
-2. Deploy (creates the Space if needed, asks for the Neon URL and stores it as a secret, then uploads):
-   ```bash
-   python scripts/deploy_space.py --space <hf-username>/transcripto --set-db-secret
-   ```
-   Re-run without `--set-db-secret` to push later changes. `--dry-run` lists what would be uploaded.
-3. Watch the build logs (link printed by the script). When it shows `Application startup complete`, open
-   `https://<hf-username>-transcripto.hf.space`.
-
-Free Spaces sleep after ~48 h without visitors; the first visit after that takes about a minute.
-
-### Why not Vercel or Render?
-
-- **Vercel**: serverless functions can't hold the WebSocket the live transcript needs, and the model plus
-  its libraries exceed the function size limit. It could serve only the static frontend
-  (set `apiBase` in `static/config.js` and `ALLOWED_ORIGINS` on the backend).
-- **Render free**: 0.1 CPU and 512 MB RAM. Swift needs about 0.8 s per pass on 2 cores, so on 0.1 CPU each
-  update would take 10 s or more, and the instance sleeps after 15 minutes idle.
+Build the `Dockerfile` and set `DATABASE_URL`. The container listens on `$PORT` (default 8000). The host must support WebSockets.
 
 ## Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./speech.db` | PostgreSQL or SQLite URL |
-| `STT_ENGINE` | `whisper` | `whisper` (hosted), `hybrid` (local best quality) or `gemini` |
-| `WHISPER_MODEL` | `models/swift-ct2-int8` | CTranslate2 model folder |
+| `WHISPER_MODEL` | `models/swift-ct2-int8` | Converted model folder |
 | `WHISPER_LANGUAGE` | `en` | `en` gives romanised Hinglish with this fine-tune |
-| `SROTA_MODEL` / `SROTA_CPU_THREADS` | `moorlee/qwen3-asr-0.6b-hinglish` / `4` | hybrid mode only |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` / `GEMINI_API_VERSION` | — | only when `STT_ENGINE=gemini` |
-| `ALLOWED_ORIGINS` | — | comma-separated origins if the frontend is hosted elsewhere |
+| `WHISPER_CPU_THREADS` | `0` (auto) | Inference threads |
+| `MAX_SESSION_SECONDS` | `600` | Longest single recording |
 
-## Notes
-
-- `whisper` mode outputs **romanised Hinglish** (`Mera favourite festival Diwali hai`); `hybrid` mode (hosted, and optional locally) rewrites finished sentences in mixed script (`मेरा favourite festival दिवाली है`).
-- A microphone works on `localhost` or over HTTPS. The Space URL is HTTPS, so it just works.
+A microphone works on `localhost` or over HTTPS.
