@@ -42,7 +42,7 @@ static/                       index.html, app.js, player.js, styles.css, pcm-wor
 tests/test_api.py             CRUD, segmenter and WebSocket tests
 run.py                        start the server (python run.py)
 scripts/deploy_space.py       upload to a Hugging Face Space
-Dockerfile, docker-compose.yml
+Dockerfile, docker-compose.yml, render.yaml
 ```
 
 ## API
@@ -99,6 +99,10 @@ The app is one Docker image (or `python run.py`) plus a PostgreSQL database.
 2. Copy the connection string from **Connect**: `postgresql://user:password@ep-xxx.neon.tech/neondb?sslmode=require`.
 3. Set it as `DATABASE_URL` on the host. Tables are created on first start.
 
+### App: Render (free)
+
+`render.yaml` is a Render Blueprint: **New → Blueprint**, pick this repository, paste the Neon string when asked for `DATABASE_URL`, and deploy. The free plan has 0.1 CPU and 512 MB RAM (the app uses about 275 MB), so the Blueprint sets `LIVE_PREVIEW=false` and `WHISPER_CPU_THREADS=1`: each finished sentence appears roughly 10–15 s after you pause. Free services sleep after 15 minutes without traffic and take about a minute to wake.
+
 ### App: Hugging Face Space
 
 Hugging Face currently offers CPU Spaces to PRO accounts.
@@ -122,6 +126,7 @@ Build the `Dockerfile` and set `DATABASE_URL`. The container listens on `$PORT` 
 | `WHISPER_MODEL` | `models/swift-ct2-int8` | Converted model folder |
 | `WHISPER_LANGUAGE` | `en` | `en` gives romanised Hinglish with this fine-tune |
 | `WHISPER_CPU_THREADS` | `0` (auto) | Inference threads |
+| `LIVE_PREVIEW` | `true` | Re-transcribe the sentence in progress about once a second; `false` on very slow CPUs |
 | `MAX_SESSION_SECONDS` | `600` | Longest single recording |
 
 A microphone works on `localhost` or over HTTPS.

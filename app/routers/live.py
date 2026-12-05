@@ -132,7 +132,7 @@ async def _transcribe_session(s: Session) -> None:
                     if text:
                         sentences.append(text)
                     await emit()
-                elif seg.preview_ready:  # sentence in progress: live preview
+                elif settings.live_preview and seg.preview_ready:  # sentence in progress: live preview
                     await emit(await whisper_engine.transcribe(settings, seg.snapshot()))
                 else:
                     break
@@ -141,7 +141,7 @@ async def _transcribe_session(s: Session) -> None:
 
     async def on_audio(pcm: bytes) -> None:
         seg.feed(pcm)
-        if seg.utterance_ready or seg.preview_ready:
+        if seg.utterance_ready or (settings.live_preview and seg.preview_ready):
             wake.set()
 
     await s.send({"type": "ready"})

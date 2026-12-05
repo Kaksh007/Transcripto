@@ -142,6 +142,20 @@ def test_live_streams_and_saves(client, fake_swift):
     assert len(fake_swift) >= 2  # at least one live preview plus the final pass
 
 
+def test_live_preview_can_be_turned_off(client, fake_swift, monkeypatch):
+    """Slow hosts (LIVE_PREVIEW=false): one pass per finished sentence, no previews."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "live_preview", False)
+    with client.websocket_connect("/ws/transcribe") as ws:
+        messages = run_session(ws, tone(2.5) + tone(1.0, 0))
+
+    partials = [m for m in messages if m["type"] == "partial"]
+    assert all(seg["final"] for m in partials for seg in m["segments"])
+    assert len(fake_swift) == 1
+    assert messages[-1]["item"]["text"] == "Aaj ka weather bahut accha hai"
+
+
 def test_live_silence_saves_nothing(client, monkeypatch):
     async def must_not_run(_settings, _audio):
         raise AssertionError("silence must not be transcribed")

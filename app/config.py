@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     whisper_beam_size: int = 1
     whisper_cpu_threads: int = 0  # 0 = let CTranslate2 decide
     whisper_preload: bool = True  # load the model at startup instead of on first use
+    # Re-transcribe the sentence in progress about once a second. Turn off on very slow CPUs
+    # (e.g. Render free, 0.1 CPU) so the CPU only does one final pass per finished sentence.
+    live_preview: bool = True
 
     # Hard cap for one recording session.
     max_session_seconds: int = 600
