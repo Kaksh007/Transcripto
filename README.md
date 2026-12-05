@@ -2,7 +2,7 @@
 
 Real-time **Hindi + English (Hinglish)** speech-to-text in the browser. Speak naturally, watch the words appear live, and manage your transcripts in a built-in history with search, edit, copy, read-aloud and delete.
 
-**Live demo:** _add the deployed URL here_
+**Live demo:** <https://transcripto-chi.vercel.app>
 
 ## How it works
 
@@ -118,7 +118,7 @@ hf upload <hf-user>/whisper-hindi2hinglish-swift-ct2 models/swift-ct2-int8 . --r
    - `WHISPER_MODEL` — `<hf-user>/whisper-hindi2hinglish-swift-ct2`
 3. Deploy. `vercel.json` runs the function in Singapore (`sin1`, next to Neon) and keeps tests and deploy files out of the bundle; `.python-version` pins Python 3.12.
 
-Vercel's free Hobby plan includes 4 active CPU-hours a month (about 1–1.5 CPU-seconds per transcribed sentence). The first request after the function has been idle downloads and loads the model, which takes a few seconds.
+Vercel's free Hobby plan includes 4 active CPU-hours a month (about 1–1.5 CPU-seconds per transcribed sentence). Each sentence takes about 2–3 s end to end (measured from India). The first request after the function has been idle also downloads and loads the model, which adds a few seconds.
 
 ### Other hosts
 
