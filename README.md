@@ -1,13 +1,3 @@
----
-title: Transcripto
-emoji: 🎙️
-colorFrom: red
-colorTo: yellow
-sdk: docker
-app_port: 8000
-pinned: false
----
-
 # Transcripto
 
 Real-time **Hindi + English (Hinglish)** speech-to-text in the browser. Speak naturally, watch the words appear live, and manage your transcripts from a built-in history with search, edit, copy, read-aloud and delete.
@@ -50,6 +40,8 @@ app/
   services/segmenter.py       splits the mic stream into utterances
 static/                       index.html, app.js, player.js, styles.css, pcm-worklet.js
 tests/test_api.py             CRUD, segmenter and WebSocket tests (19 cases)
+run.py                        entry point for Hugging Face Spaces (python run.py)
+scripts/deploy_space.py       builds and uploads the Space
 Dockerfile, docker-compose.yml
 ```
 
@@ -110,36 +102,46 @@ pip install -r requirements-local.txt --extra-index-url https://download.pytorch
 
 The first start downloads Srota (~1.6 GB). Not used in the hosted version.
 
-## Deploy — Hugging Face Spaces + Neon
+## Deploy — Hugging Face Spaces (free) + Neon
 
 | | Local | Deployed |
 |---|---|---|
-| App | Docker image (`docker compose`) | Same Docker image, built by Hugging Face Spaces |
-| Database | Postgres container | [Neon](https://neon.tech) managed Postgres |
-| Config | `.env` | Space variables / secrets |
+| App | `uvicorn` or `docker compose` | Hugging Face Space (Gradio SDK, free CPU basic: 2 vCPU, 16 GB) running `run.py` |
+| Database | SQLite or the Postgres container | [Neon](https://neon.tech) managed Postgres |
+| Config | `.env` | Space secret `DATABASE_URL` |
 
-### 1. Neon (database)
+The Space uses the free **Gradio** SDK, but the app doesn't need a Gradio UI: `run.py` starts this FastAPI
+app (page, REST API and WebSocket) on the Space's port. The converted Swift model is uploaded with the code,
+so nothing is converted at startup.
 
-1. Sign up at <https://neon.tech> and create a project (free tier, always on).
-2. In the project dashboard, open **Connection details** and copy the connection string. It looks like:
-   `postgresql://user:password@ep-xxx.neon.tech/neondb?sslmode=require`
-3. Keep this tab open — you'll paste it into the Space in the next step.
+### 1. Neon
 
-### 2. Hugging Face Space (app)
+1. Create a project at <https://neon.tech> with only **Postgres database** enabled (region: Singapore is closest to India).
+2. Copy the connection string from **Connect** — it looks like `postgresql://user:password@ep-xxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`.
 
-1. Go to <https://huggingface.co/new-space>.
-2. Fill in: **Owner** your user, **Space name** `transcripto`, SDK **Docker** (the Dockerfile in this repo handles everything), hardware **CPU basic (free)**, visibility **Public**.
-3. Create the Space. Hugging Face gives you a git URL like `https://huggingface.co/spaces/<user>/transcripto`.
-4. Push this repo to it:
+### 2. Hugging Face Space
+
+1. Create a **write** token at <https://huggingface.co/settings/tokens> and log in once:
    ```bash
-   git remote add space https://huggingface.co/spaces/<user>/transcripto
-   git push space main
+   hf auth login
    ```
-5. Open **Settings → Variables and secrets** on the Space and add one secret:
-   - `DATABASE_URL` — the Neon connection string from step 1.
-6. The Space builds automatically (first build ~5 minutes — it downloads and converts the Swift model). When it's ready, open `https://<user>-transcripto.hf.space`.
+2. Deploy (creates the Space if needed, asks for the Neon URL and stores it as a secret, then uploads):
+   ```bash
+   python scripts/deploy_space.py --space <hf-username>/transcripto --set-db-secret
+   ```
+   Re-run without `--set-db-secret` to push later changes. `--dry-run` lists what would be uploaded.
+3. Watch the build logs (link printed by the script). When it shows `Application startup complete`, open
+   `https://<hf-username>-transcripto.hf.space`.
 
-Free Spaces sleep after about 48 hours with no visitors; the first request after a sleep takes ~60 s to wake.
+Free Spaces sleep after ~48 h without visitors; the first visit after that takes about a minute.
+
+### Why not Vercel or Render?
+
+- **Vercel**: serverless functions can't hold the WebSocket the live transcript needs, and the model plus
+  its libraries exceed the function size limit. It could serve only the static frontend
+  (set `apiBase` in `static/config.js` and `ALLOWED_ORIGINS` on the backend).
+- **Render free**: 0.1 CPU and 512 MB RAM. Swift needs about 0.8 s per pass on 2 cores, so on 0.1 CPU each
+  update would take 10 s or more, and the instance sleeps after 15 minutes idle.
 
 ## Configuration
 

@@ -1,11 +1,13 @@
-fastapi==0.165.1
-uvicorn[standard]==0.55.0
-SQLAlchemy==2.1.10
-psycopg[binary]==3.3.9
-pydantic==2.14.4
-pydantic-settings==2.16.4
-numpy>=2.0,<3
+# Ranges, not exact pins: on Hugging Face Spaces (Gradio SDK) these install next to the
+# Space's own Gradio, which brings its own fastapi/pydantic/uvicorn constraints.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30
+SQLAlchemy>=2.0,<3
+psycopg[binary]>=3.1,<4
+pydantic>=2.6,<3
+pydantic-settings>=2.2,<3
+numpy>=1.26,<3
 # Self-hosted speech-to-text (default engine)
-faster-whisper==1.2.1
+faster-whisper>=1.1,<2
 # Optional Gemini Live engine (STT_ENGINE=gemini)
-google-genai==3.7.0
+google-genai>=1.0
