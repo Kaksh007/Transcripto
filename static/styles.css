@@ -378,6 +378,23 @@ input, textarea {
 input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 
+/* confirm dialog (replaces the browser's confirm box) */
+.confirm-dialog { width: min(420px, calc(100vw - 32px)); padding: 24px; }
+.confirm-dialog[open] { animation: pop .16s ease-out; }
+.confirm-dialog::backdrop { animation: fadeIn .16s ease-out; }
+@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+@keyframes fadeIn { from { opacity: 0; } }
+.confirm-icon {
+  display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; margin-bottom: 14px;
+  color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.confirm-dialog h3 { margin: 0 0 6px; font-size: 18px; }
+.confirm-message { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; word-break: break-word; }
+.confirm-message b { color: var(--ink); font-weight: 600; }
+.confirm-dialog .dialog-actions { margin-top: 22px; }
+.btn.danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger-solid:hover { background: color-mix(in srgb, var(--danger) 85%, #000); border-color: transparent; }
+
 /* ------------------------------------------------------------------ toast */
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 20;

@@ -183,7 +183,7 @@ const Player = (() => {
 
   // ------------------------------------------------------------------ public actions
   function play(newId, title, newText) {
-    if (!synth) { alert("Read-aloud is not supported in this browser."); return; }
+    if (!synth) { if (typeof toast === "function") toast("Read-aloud isn't supported in this browser."); return; }
     if (newId === id && text === newText) return toggle();
     id = newId;
     text = newText || "";

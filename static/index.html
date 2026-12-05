@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="static/styles.css?v=14" />
+  <link rel="stylesheet" href="static/styles.css?v=15" />
 </head>
 <body data-state="idle">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -161,6 +161,18 @@
     </div>
   </div>
 
+  <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <form method="dialog">
+      <div class="confirm-icon" aria-hidden="true"><svg width="20" height="20"><use href="#i-trash"/></svg></div>
+      <h3 id="confirmTitle">Delete transcript?</h3>
+      <p id="confirmMessage" class="confirm-message"></p>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn ghost" id="confirmCancel">Cancel</button>
+        <button type="submit" value="ok" class="btn danger-solid" id="confirmOk">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="editDialog">
     <form id="editForm" method="dialog">
       <h3 id="editTitle">Edit transcription</h3>
@@ -173,7 +185,7 @@
     </form>
   </dialog>
 
-  <script src="static/player.js?v=14"></script>
-  <script src="static/app.js?v=14"></script>
+  <script src="static/player.js?v=15"></script>
+  <script src="static/app.js?v=15"></script>
 </body>
 </html>

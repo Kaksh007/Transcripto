@@ -579,14 +579,36 @@ function renderList(items) {
 }
 
 async function removeItem(item) {
-  if (!confirm(`Delete “${item.title}”? This cannot be undone.`)) return;
+  const ok = await confirmDialog({
+    title: "Delete transcript?",
+    message: `“${item.title}” will be permanently removed from your history. This can't be undone.`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
   try {
     await api(`/api/transcriptions/${item.id}`, { method: "DELETE" });
     loadHistory();
   } catch (err) {
-    alert(err.message);
+    toast(`Couldn't delete: ${err.message}`);
   }
 }
+
+// ---------------------------------------------------------------- confirm dialog
+// Styled replacement for window.confirm(); resolves true when the user confirms.
+const confirmEl = $("#confirmDialog");
+function confirmDialog({ title, message, confirmLabel = "OK" }) {
+  $("#confirmTitle").textContent = title;
+  $("#confirmMessage").textContent = message;
+  $("#confirmOk").textContent = confirmLabel;
+  confirmEl.returnValue = "cancel";
+  confirmEl.showModal();
+  $("#confirmCancel").focus(); // safe default for a destructive action
+  return new Promise((resolve) => {
+    confirmEl.addEventListener("close", () => resolve(confirmEl.returnValue === "ok"), { once: true });
+  });
+}
+// clicking the dimmed backdrop cancels
+confirmEl.addEventListener("click", (e) => { if (e.target === confirmEl) confirmEl.close("cancel"); });
 
 // ---------------------------------------------------------------- create / edit dialog
 const dialog = $("#editDialog");
@@ -615,7 +637,7 @@ form.addEventListener("submit", async (e) => {
     dialog.close();
     loadHistory();
   } catch (err) {
-    alert(err.message);
+    toast(`Couldn't save: ${err.message}`);
   }
 });
 
