@@ -25,8 +25,13 @@ async def lifespan(_: FastAPI):
     if not whisper_engine.model_available(settings):
         log.warning("Whisper model not found at %s; live transcription will fail.", settings.whisper_model)
     elif settings.whisper_preload:
-        # Load the model up front so the first recording doesn't pay for it.
-        await asyncio.to_thread(whisper_engine.get_model, settings)
+        # Load the model up front so the first recording doesn't pay for it. A failure here
+        # (e.g. the Hub repo is missing) must not take down the page and History: the error is
+        # logged and /api/transcribe retries the load and reports it.
+        try:
+            await asyncio.to_thread(whisper_engine.get_model, settings)
+        except Exception:  # noqa: BLE001
+            log.exception("Could not load the Whisper model %s at startup", settings.whisper_model)
     yield
 
 

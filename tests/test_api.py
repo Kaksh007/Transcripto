@@ -39,6 +39,7 @@ def fake_swift(monkeypatch):
         return f"{audio.size / 16000:.1f} seconds"
 
     monkeypatch.setattr(whisper_engine, "model_available", lambda _s: True)
+    monkeypatch.setattr(whisper_engine, "get_model", lambda _s: object())
     monkeypatch.setattr(whisper_engine, "transcribe", transcribe)
     return calls
 
@@ -105,6 +106,31 @@ def test_transcribe_without_model(client, monkeypatch):
     monkeypatch.setattr(whisper_engine, "model_available", lambda _s: False)
     r = post_pcm(client, tone(1.0))
     assert r.status_code == 503 and "model not found" in r.json()["detail"]
+
+
+def test_transcribe_reports_model_load_failure(client, monkeypatch):
+    def broken(_settings):
+        raise RuntimeError("Repository Not Found")
+
+    monkeypatch.setattr(whisper_engine, "model_available", lambda _s: True)
+    monkeypatch.setattr(whisper_engine, "get_model", broken)
+    r = post_pcm(client, tone(1.0))
+    assert r.status_code == 503 and "Repository Not Found" in r.json()["detail"]
+
+
+def test_startup_survives_model_load_failure(monkeypatch):
+    """A missing model must not take down the page and History."""
+    from app.config import get_settings
+
+    def broken(_settings):
+        raise RuntimeError("Repository Not Found")
+
+    monkeypatch.setattr(get_settings(), "whisper_preload", True)
+    monkeypatch.setattr(whisper_engine, "model_available", lambda _s: True)
+    monkeypatch.setattr(whisper_engine, "get_model", broken)
+    with TestClient(app) as c:
+        assert c.get("/").status_code == 200
+        assert c.get("/api/transcriptions").status_code == 200
 
 
 def test_pcm16_to_float():
