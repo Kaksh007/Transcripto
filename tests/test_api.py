@@ -336,3 +336,42 @@ def test_continue_keeps_hand_edited_title_and_ignores_unknown_id(client, monkeyp
     with client.websocket_connect("/ws/transcribe?append_to=99999") as ws:  # deleted meanwhile
         fresh = _run_session(ws, tone(1.0) + tone(1.0, 0))[-1]["item"]
     assert fresh["id"] != item["id"] and fresh["text"] == "Naya text"
+
+
+def test_hybrid_gpu_failure_keeps_fast_text_and_stops_retrying(client, monkeypatch):
+    """ZeroGPU quota/queue errors: keep Swift's text, tell the user once, don't call the GPU again."""
+    calls = []
+
+    async def fake_swift(_settings, audio):
+        return "Pehla sentence" if len(calls) == 0 else "Doosra sentence"
+
+    async def failing_srota(_settings, _audio):
+        calls.append(1)
+        raise RuntimeError("ZeroGPU quota exceeded")
+
+    monkeypatch.setattr(get_settings(), "stt_engine", "hybrid")
+    monkeypatch.setattr(whisper_engine, "model_available", lambda _s: True)
+    monkeypatch.setattr(whisper_engine, "transcribe", fake_swift)
+    monkeypatch.setattr(srota_engine, "dependencies_available", lambda: True)
+    monkeypatch.setattr(srota_engine, "transcribe", failing_srota)
+
+    with client.websocket_connect("/ws/transcribe") as ws:
+        messages = _run_session(ws, tone(1.5) + tone(1.0, 0) + tone(1.5) + tone(1.0, 0))
+
+    infos = [m for m in messages if m["type"] == "info"]
+    assert len(infos) == 1 and "Hindi + English pass is unavailable" in infos[0]["message"]
+    assert len(calls) == 1  # second sentence never went to the GPU
+    assert messages[-1]["type"] == "saved"
+    assert messages[-1]["item"]["text"].startswith("Pehla sentence")
+
+
+def test_srota_dispatches_to_zerogpu_module_when_loaded(monkeypatch):
+    import sys
+    import types
+
+    fake = types.ModuleType(srota_engine.ZEROGPU_MODULE)
+    fake.transcribe_on_gpu = lambda audio: f"gpu:{audio.size}"
+    monkeypatch.setitem(sys.modules, srota_engine.ZEROGPU_MODULE, fake)
+    out = asyncio.run(srota_engine.transcribe(get_settings(), np.zeros(1600, np.float32)))
+    assert out == "gpu:1600"
+    assert srota_engine.get_model(get_settings()) is None  # no CPU copy on ZeroGPU

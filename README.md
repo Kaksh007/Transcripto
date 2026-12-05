@@ -41,6 +41,7 @@ app/
 static/                       index.html, app.js, player.js, styles.css, pcm-worklet.js
 tests/test_api.py             CRUD, segmenter and WebSocket tests (19 cases)
 run.py                        entry point for Hugging Face Spaces (python run.py)
+app/services/srota_zerogpu.py Srota on the ZeroGPU GPU (hosted hybrid mode)
 scripts/deploy_space.py       builds and uploads the Space
 Dockerfile, docker-compose.yml
 ```
@@ -100,19 +101,26 @@ Set `STT_ENGINE=hybrid` to have Swift show words live and have [Srota](https://h
 pip install -r requirements-local.txt --extra-index-url https://download.pytorch.org/whl/cpu
 ```
 
-The first start downloads Srota (~1.6 GB). Not used in the hosted version.
+The first start downloads Srota (~1.6 GB). The hosted Space uses the same mode, with Srota on a GPU.
 
 ## Deploy — Hugging Face Spaces (free) + Neon
 
 | | Local | Deployed |
 |---|---|---|
-| App | `uvicorn` or `docker compose` | Hugging Face Space (Gradio SDK, free CPU basic: 2 vCPU, 16 GB) running `run.py` |
+| App | `uvicorn` or `docker compose` | Hugging Face Space (Gradio SDK, free **ZeroGPU** hardware) running `run.py` |
 | Database | SQLite or the Postgres container | [Neon](https://neon.tech) managed Postgres |
 | Config | `.env` | Space secret `DATABASE_URL` |
 
-The Space uses the free **Gradio** SDK, but the app doesn't need a Gradio UI: `run.py` starts this FastAPI
-app (page, REST API and WebSocket) on the Space's port. The converted Swift model is uploaded with the code,
-so nothing is converted at startup.
+Free CPU Spaces now need a PRO plan, so the Space runs on free **ZeroGPU** hardware in `hybrid` mode:
+
+- Swift runs on the Space's CPU for the live text, exactly as locally.
+- Each finished sentence is re-transcribed by Srota on a GPU (`app/services/srota_zerogpu.py`, a
+  `@spaces.GPU` function), giving Hindi in Devanagari + English in Latin script.
+- GPU time comes from each visitor's ZeroGPU quota. If it runs out, the session keeps Swift's text and
+  says so; recording never stops.
+
+`run.py` starts this FastAPI app (page, REST API and WebSocket) on the Space's port; there is no Gradio UI.
+The converted Swift model is uploaded with the code; Srota is downloaded from the Hub on first start.
 
 ### 1. Neon
 
@@ -157,5 +165,5 @@ Free Spaces sleep after ~48 h without visitors; the first visit after that takes
 
 ## Notes
 
-- Hosted mode outputs **romanised Hinglish** (`Mera favourite festival Diwali hai`). Switch to local `hybrid` mode for mixed script (`मेरा favourite festival दिवाली है`).
+- `whisper` mode outputs **romanised Hinglish** (`Mera favourite festival Diwali hai`); `hybrid` mode (hosted, and optional locally) rewrites finished sentences in mixed script (`मेरा favourite festival दिवाली है`).
 - A microphone works on `localhost` or over HTTPS. The Space URL is HTTPS, so it just works.

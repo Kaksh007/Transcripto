@@ -169,18 +169,28 @@ async def _run_whisper(s: Session, refine: bool = False) -> None:
             if stopping:
                 return
 
+    refine_available = True
+
     async def refiner() -> None:  # Srota: replace finished sentences with mixed-script text
+        nonlocal refine_available
         while True:
             item = await refine_queue.get()
             if item is None:
                 return
             index, audio = item
             swift_text = sentences[index]["text"]
-            try:
-                text = await srota_engine.transcribe(settings, audio)
-            except Exception:  # noqa: BLE001 - keep Swift's text if Srota fails
-                log.exception("Srota refinement failed")
-                text = ""
+            text = ""
+            if refine_available:
+                try:
+                    text = await srota_engine.transcribe(settings, audio)
+                except Exception as exc:  # noqa: BLE001 - keep Swift's text if Srota fails
+                    # e.g. ZeroGPU quota reached or queue timeout: don't retry every sentence
+                    log.warning("Srota refinement failed, keeping fast text for this session: %s", exc)
+                    refine_available = False
+                    await s.send({
+                        "type": "info",
+                        "message": "The Hindi + English pass is unavailable right now, so the fast transcript is kept.",
+                    })
             if text and not srota_engine.looks_hallucinated(text, swift_text):
                 sentences[index]["text"] = text
             sentences[index]["final"] = True
