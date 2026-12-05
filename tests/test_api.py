@@ -198,3 +198,26 @@ def test_normalise_url():
     assert normalise_url("postgres://u:p@h/db") == "postgresql+psycopg://u:p@h/db"
     assert normalise_url("postgresql://u:p@h/db?sslmode=require").startswith("postgresql+psycopg://")
     assert normalise_url("sqlite:///x.db") == "sqlite:///x.db"
+
+
+def test_read_only_hosts_use_tmp_for_model_and_hub_caches(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("VERCEL", "1")
+    for var in ("HF_HOME", "HF_XET_CACHE"):  # setenv first so monkeypatch restores the original state
+        monkeypatch.setenv(var, "")
+        monkeypatch.delenv(var)
+    assert whisper_engine.read_only_home()
+    assert whisper_engine._download_root(get_settings()) == "/tmp/models"
+    whisper_engine._use_tmp_for_hub_caches()
+    assert os.environ["HF_HOME"] == "/tmp/huggingface"
+    assert os.environ["HF_XET_CACHE"] == "/tmp/huggingface/xet"
+
+
+def test_writable_hosts_keep_default_caches(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setattr(os, "access", lambda *_a, **_k: True)
+    assert not whisper_engine.read_only_home()
+    assert whisper_engine._download_root(get_settings()) is None

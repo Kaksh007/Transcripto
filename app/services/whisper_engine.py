@@ -39,11 +39,23 @@ def model_available(settings: Settings) -> bool:
     return (Path(name) / "model.bin").is_file()
 
 
+def read_only_home() -> bool:
+    """Serverless hosts such as Vercel only allow writing to /tmp."""
+    return bool(os.environ.get("VERCEL")) or not os.access(os.path.expanduser("~"), os.W_OK)
+
+
 def _download_root(settings: Settings) -> str | None:
     if settings.whisper_download_root:
         return settings.whisper_download_root
-    # On Vercel only /tmp is writable.
-    return "/tmp/models" if os.environ.get("VERCEL") else None
+    return "/tmp/models" if read_only_home() else None
+
+
+def _use_tmp_for_hub_caches() -> None:
+    # huggingface_hub (and its hf-xet downloader) also write caches and lock files under
+    # ~/.cache/huggingface, whatever download_root is. Must be set before it is imported.
+    if read_only_home():
+        os.environ.setdefault("HF_HOME", "/tmp/huggingface")
+        os.environ.setdefault("HF_XET_CACHE", "/tmp/huggingface/xet")
 
 
 def _cpu_threads(settings: Settings) -> int:
@@ -58,6 +70,7 @@ def get_model(settings: Settings):
     if _model is None:
         with _load_lock:
             if _model is None:
+                _use_tmp_for_hub_caches()
                 from faster_whisper import WhisperModel  # heavy import, only when used
 
                 log.info("Loading Whisper model from %s", settings.whisper_model)
