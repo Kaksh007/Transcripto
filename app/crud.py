@@ -41,3 +41,26 @@ def update_transcription(db: Session, obj: models.Transcription, data: schemas.T
 def delete_transcription(db: Session, obj: models.Transcription):
     db.delete(obj)
     db.commit()
+
+
+def _auto_title(text: str) -> str:
+    return ((text[:60] + "…") if len(text) > 60 else text) or "Untitled"
+
+
+def save_recording(db: Session, data: schemas.RecordingSave):
+    """Create a transcription, or with append_to ("Continue") add to an existing one."""
+    text = data.text.strip()
+    existing = get_transcription(db, data.append_to) if data.append_to else None
+    if existing is None:
+        return create_transcription(
+            db,
+            schemas.TranscriptionCreate(title=_auto_title(text), text=text, duration_seconds=round(data.duration_seconds, 1)),
+        )
+    combined = f"{existing.text} {text}".strip()
+    if existing.title == _auto_title(existing.text):  # title was never edited by hand
+        existing.title = _auto_title(combined)
+    existing.text = combined
+    existing.duration_seconds = round(existing.duration_seconds + data.duration_seconds, 1)
+    db.commit()
+    db.refresh(existing)
+    return existing

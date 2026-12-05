@@ -12,5 +12,3 @@ services:
         sync: false             # Render asks for the value when the Blueprint is created
       - key: WHISPER_CPU_THREADS
         value: "1"              # the free plan has a fraction of one CPU; more threads only add overhead
-      - key: LIVE_PREVIEW
-        value: "false"          # ~14 s per pass on 0.1 CPU: only transcribe finished sentences

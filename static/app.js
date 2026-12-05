@@ -138,7 +138,7 @@ function renderTranscript({ cursor = false } = {}) {
   }
 }
 
-// ---------------------------------------------------------------- recording
+// ---------------------------------------------------------------- controls
 micBtn.addEventListener("click", onMicClick);
 $("#continueBtn").addEventListener("click", () => startRecording({ append: true }));
 $("#restartBtn").addEventListener("click", () => startRecording({ append: false }));
@@ -161,6 +161,80 @@ document.addEventListener("keydown", (e) => {
   onMicClick();
 });
 
+// ---------------------------------------------------------------- sentence detection (in the browser)
+// Whisper transcribes whole clips, not word-by-word streams. The worklet delivers 100 ms Int16
+// chunks at 16 kHz; this splits them into sentences at pauses. Each finished sentence is sent to
+// /api/transcribe once ("final"), and the sentence in progress is re-sent about once a second for
+// a live preview. Plain HTTP requests work on serverless hosts that can't keep a WebSocket open.
+const SAMPLE_RATE = 16000;
+const RMS_THRESHOLD = 0.012;   // a 100 ms chunk louder than this counts as speech
+const SILENCE_SECONDS = 0.6;   // pause that ends a sentence
+const MAX_SENTENCE_SECONDS = 25;
+const PRE_ROLL_SECONDS = 0.3;  // keep a little audio before speech starts
+const PREVIEW_SECONDS = 1.0;   // how much new speech before refreshing the live preview
+const MAX_RECORDING_SECONDS = 600;
+
+class SentenceSplitter {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.chunks = []; this.samples = 0;
+    this.hasSpeech = false; this.silence = 0; this.speech = 0; this.sincePreview = 0;
+  }
+
+  feed(int16) {
+    let sum = 0;
+    for (let i = 0; i < int16.length; i++) { const v = int16[i] / 32768; sum += v * v; }
+    const loud = Math.sqrt(sum / int16.length) >= RMS_THRESHOLD;
+    this.chunks.push(int16); this.samples += int16.length;
+    if (loud) { this.hasSpeech = true; this.silence = 0; this.speech += int16.length; }
+    else this.silence += int16.length;
+    if (this.hasSpeech) this.sincePreview += int16.length;
+    else {
+      // no speech yet: keep only the last PRE_ROLL_SECONDS
+      while (this.chunks.length && this.samples - this.chunks[0].length >= PRE_ROLL_SECONDS * SAMPLE_RATE) {
+        this.samples -= this.chunks.shift().length;
+      }
+    }
+  }
+
+  get sentenceReady() {
+    return this.hasSpeech && (this.silence >= SILENCE_SECONDS * SAMPLE_RATE || this.samples >= MAX_SENTENCE_SECONDS * SAMPLE_RATE);
+  }
+
+  get previewReady() { return this.hasSpeech && this.sincePreview >= PREVIEW_SECONDS * SAMPLE_RATE; }
+
+  audio() {
+    const out = new Int16Array(this.samples);
+    let o = 0;
+    for (const c of this.chunks) { out.set(c, o); o += c.length; }
+    return out;
+  }
+
+  snapshot() { this.sincePreview = 0; return this.audio(); }
+
+  /** Remove and return the finished sentence (null if it held no speech). */
+  take() {
+    const audio = this.hasSpeech ? this.audio() : null;
+    this.reset();
+    return audio;
+  }
+}
+
+async function transcribeClip(int16) {
+  const res = await fetch("/api/transcribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: int16.buffer,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : `Transcription failed (${res.status})`);
+  }
+  return (await res.json()).text || "";
+}
+
+// ---------------------------------------------------------------- recording
 async function startRecording({ append }) {
   if (rec) return;
   showMsg("");
@@ -169,7 +243,7 @@ async function startRecording({ append }) {
   lastSegments = [];
   timerEl.textContent = "00:00";
   renderTranscript({ cursor: true });
-  setState("connecting", "Connecting…");
+  setState("connecting", "Starting microphone…");
 
   let stream;
   try {
@@ -189,88 +263,131 @@ async function startRecording({ append }) {
   const node = new AudioWorkletNode(ctx, "pcm-downsampler");
   source.connect(node);
 
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const query = append && savedItem ? `?append_to=${savedItem.id}` : "";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/transcribe${query}`);
-  ws.binaryType = "arraybuffer";
-
-  const current = { ws, ctx, stream, node, startedAt: 0, timerId: 0, ready: false, queue: [], stopping: false, finished: false };
+  const current = {
+    ctx, stream, node,
+    appendTo: append && savedItem ? savedItem.id : null,
+    splitter: new SentenceSplitter(),
+    sentences: [],        // finished sentence texts
+    preview: "",          // text of the sentence in progress
+    finals: [],           // finished sentences waiting for /api/transcribe
+    busy: false,          // one request at a time keeps the server load predictable
+    generation: 0,        // bumped when a sentence finishes, so a late preview is ignored
+    stopping: false, released: false,
+    startedAt: Date.now(), timerId: 0, firstSpeechAt: null,
+  };
   rec = current;
+  current.timerId = setInterval(() => updateTimer(current), 250);
+  setState("listening", "Listening…");
 
   node.port.onmessage = ({ data }) => {
-    if (!current.stopping) pushLevel(data.level);
     if (current.stopping) return;
-    if (current.ready && ws.readyState === WebSocket.OPEN) ws.send(data.pcm);
-    else if (current.queue.length < 50) current.queue.push(data.pcm); // up to 5 s before the engine is ready
-  };
-
-  ws.onmessage = (ev) => handleMessage(current, JSON.parse(ev.data));
-  ws.onclose = () => {
-    teardown(current);
-    if (!current.finished) {
-      setState("error", "Connection lost");
-      showMsg("The connection to the server closed unexpectedly. Please try again.", "error");
+    pushLevel(data.level);
+    const int16 = new Int16Array(data.pcm);
+    current.splitter.feed(int16);
+    if (current.splitter.hasSpeech && current.firstSpeechAt === null) current.firstSpeechAt = Date.now();
+    if (current.splitter.sentenceReady) queueSentence(current);
+    pump(current);
+    if (Date.now() - current.startedAt > MAX_RECORDING_SECONDS * 1000) {
+      showMsg("Maximum recording length reached.");
+      stopRecording();
     }
   };
-  ws.onerror = () => {};
 }
 
-function handleMessage(current, msg) {
-  switch (msg.type) {
-    case "ready":
-      current.ready = true;
-      current.queue.forEach((buf) => current.ws.send(buf));
-      current.queue = [];
-      current.startedAt = Date.now();
-      current.timerId = setInterval(() => updateTimer(current), 250);
-      setState("listening", "Listening…");
-      break;
-
-    case "partial":
-      lastSegments = msg.segments || [{ text: msg.text, final: false }];
-      renderTranscript({ cursor: !current.stopping });
-      break;
-
-    case "info":
-      showMsg(msg.message);
-      break;
-
-    case "saved":
-      current.finished = true;
-      savedItem = msg.item;
-      prefixText = msg.item.text; // the server returns the full (possibly appended) text
-      lastSegments = [];
-      renderTranscript();
-      setState("done", "Saved to history");
-      break;
-
-    case "empty":
-      current.finished = true;
-      lastSegments = [];
-      renderTranscript();
-      if (savedItem) setState("done", "No new speech detected");
-      else {
-        setState("idle", "Tap the mic and start speaking");
-        showMsg("No speech was detected, so nothing was saved.");
-      }
-      break;
-
-    case "error":
-      current.finished = true;
-      showMsg(msg.message, "error");
-      setState("error", "Something went wrong");
-      break;
+function queueSentence(r) {
+  const audio = r.splitter.take();
+  if (audio) {
+    r.finals.push(audio);
+    r.generation += 1;
   }
+}
+
+function showLive(r) {
+  lastSegments = r.sentences.map((text) => ({ text, final: true }));
+  if (r.preview) lastSegments.push({ text: r.preview, final: false });
+  renderTranscript({ cursor: !r.stopping });
+}
+
+/** Send the next request: finished sentences first, otherwise a live preview. */
+async function pump(r) {
+  if (r.busy) return;
+  if (r.finals.length) {
+    r.busy = true;
+    const audio = r.finals.shift();
+    try {
+      const text = await transcribeClip(audio);
+      if (text) r.sentences.push(text);
+    } catch (err) {
+      showMsg(`Part of the audio couldn't be transcribed: ${err.message}`, "error");
+    }
+    r.preview = "";
+    r.busy = false;
+    showLive(r);
+    pump(r);
+    return;
+  }
+  if (!r.stopping && r.splitter.previewReady) {
+    r.busy = true;
+    const gen = r.generation;
+    try {
+      const text = await transcribeClip(r.splitter.snapshot());
+      if (gen === r.generation && !r.stopping) r.preview = text;
+    } catch {
+      /* a failed preview is harmless: the final pass will run */
+    }
+    r.busy = false;
+    showLive(r);
+    pump(r);
+    return;
+  }
+  if (r.stopping && !r.finals.length) finishRecording(r);
 }
 
 function stopRecording() {
   if (!rec || rec.stopping) return;
-  rec.stopping = true;
+  const r = rec;
+  r.stopping = true;
   setState("finishing", "Finishing…");
-  releaseAudio(rec);
-  renderTranscript();
-  if (rec.ws.readyState === WebSocket.OPEN) rec.ws.send(JSON.stringify({ type: "stop" }));
-  else teardown(rec);
+  releaseAudio(r);
+  queueSentence(r);   // whatever was said since the last pause
+  r.preview = "";
+  showLive(r);
+  pump(r);            // finishes once every queued sentence is transcribed
+}
+
+async function finishRecording(r) {
+  if (r.finished) return;
+  r.finished = true;
+  const text = r.sentences.join(" ").trim();
+  if (rec === r) rec = null;
+  lastSegments = [];
+
+  if (!text) {
+    renderTranscript();
+    if (savedItem) setState("done", "No new speech detected");
+    else {
+      setState("idle", "Tap the mic and start speaking");
+      showMsg("No speech was detected, so nothing was saved.");
+    }
+    return;
+  }
+
+  const duration = r.firstSpeechAt ? (Date.now() - r.firstSpeechAt) / 1000 : 0;
+  try {
+    const item = await api("/api/recordings", {
+      method: "POST",
+      body: JSON.stringify({ text, duration_seconds: Math.round(duration * 10) / 10, append_to: r.appendTo }),
+    });
+    savedItem = item;
+    prefixText = item.text; // the server returns the full (possibly appended) text
+    renderTranscript();
+    setState("done", "Saved to history");
+  } catch (err) {
+    prefixText = [prefixText, text].filter(Boolean).join(" ");
+    renderTranscript();
+    showMsg(`Could not save the transcript: ${err.message}`, "error");
+    setState("error", "Not saved");
+  }
 }
 
 function releaseAudio(r) {
@@ -280,11 +397,6 @@ function releaseAudio(r) {
   r.stream.getTracks().forEach((t) => t.stop());
   if (r.ctx.state !== "closed") r.ctx.close();
   resetWave();
-}
-
-function teardown(r) {
-  releaseAudio(r);
-  if (rec === r) rec = null;
 }
 
 function updateTimer(r) {

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from . import models  # noqa: F401  (registers tables)
 from .config import get_settings
 from .db import Base, engine
-from .routers import live, transcriptions
+from .routers import speech, transcriptions
 from .services import whisper_engine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -32,7 +32,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Transcripto", version="1.2.0", lifespan=lifespan)
 app.include_router(transcriptions.router)
-app.include_router(live.router)
+app.include_router(speech.router)
 
 
 @app.get("/api/health")

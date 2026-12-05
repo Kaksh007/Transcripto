@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["sin1"],
+  "functions": {
+    "app/main.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{tests/**,scripts/**,models/**,.venv/**,Dockerfile,docker-compose.yml,render.yaml,README.md}"
+    }
+  }
+}

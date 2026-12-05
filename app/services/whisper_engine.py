@@ -1,12 +1,15 @@
-"""Self-hosted Whisper engine (faster-whisper / CTranslate2, CPU, int8).
+"""Speech-to-text with Swift (Oriserve/Whisper-Hindi2Hinglish-Swift) via faster-whisper, int8 on CPU.
 
-The model is loaded once per process and shared. Inference runs in a worker thread so the
-event loop stays free, and a lock serialises calls so concurrent users queue instead of
-fighting over the (small, free-tier) CPU.
+WHISPER_MODEL is either a local folder with the converted model (local / Docker) or a Hugging Face
+repo id holding the same files (Vercel, where the model is downloaded to /tmp on a cold start).
+
+The model is loaded once per process. Inference runs in a worker thread so the event loop stays
+free, and a lock serialises calls so concurrent requests queue instead of fighting over the CPU.
 """
 
 import asyncio
 import logging
+import os
 import threading
 from pathlib import Path
 
@@ -16,13 +19,38 @@ from ..config import Settings
 
 log = logging.getLogger("whisper")
 
+SAMPLE_RATE = 16000
 _model = None
 _load_lock = threading.Lock()
 _infer_lock = threading.Lock()
 
 
+def _is_repo_id(name: str) -> bool:
+    """'owner/name' on the Hugging Face Hub (not a local path like models/swift-ct2-int8)."""
+    if Path(name).exists() or "\\" in name or name.startswith((".", "/", "models/")):
+        return False
+    return name.count("/") == 1
+
+
 def model_available(settings: Settings) -> bool:
-    return (Path(settings.whisper_model) / "model.bin").is_file()
+    name = settings.whisper_model
+    if _is_repo_id(name):
+        return True  # downloaded on first use
+    return (Path(name) / "model.bin").is_file()
+
+
+def _download_root(settings: Settings) -> str | None:
+    if settings.whisper_download_root:
+        return settings.whisper_download_root
+    # On Vercel only /tmp is writable.
+    return "/tmp/models" if os.environ.get("VERCEL") else None
+
+
+def _cpu_threads(settings: Settings) -> int:
+    if settings.whisper_cpu_threads:
+        return settings.whisper_cpu_threads
+    # Vercel functions get 1 vCPU: more threads only add contention. 0 = CTranslate2 decides.
+    return 1 if os.environ.get("VERCEL") else 0
 
 
 def get_model(settings: Settings):
@@ -37,9 +65,17 @@ def get_model(settings: Settings):
                     settings.whisper_model,
                     device="cpu",
                     compute_type="int8",
-                    cpu_threads=settings.whisper_cpu_threads,
+                    cpu_threads=_cpu_threads(settings),
+                    download_root=_download_root(settings),
                 )
     return _model
+
+
+def pcm16_to_float(pcm: bytes) -> np.ndarray:
+    """16-bit little-endian mono PCM -> float32 in [-1, 1]."""
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
 
 
 def _transcribe_sync(settings: Settings, audio: np.ndarray) -> str:

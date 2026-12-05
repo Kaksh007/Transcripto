@@ -33,3 +33,16 @@ class TranscriptionPage(BaseModel):
     total: int
     page: int
     size: int
+
+
+class RecordingSave(BaseModel):
+    """A finished recording from the Live page. With append_to ("Continue"), the text is added to
+    that saved transcription instead of creating a new one."""
+
+    text: str = Field(min_length=1)
+    duration_seconds: float = Field(default=0.0, ge=0)
+    append_to: int | None = None
+
+
+class TranscribeResult(BaseModel):
+    text: str
