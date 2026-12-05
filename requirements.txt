@@ -1,4 +1,3 @@
-# Version ranges so this also installs next to a host's own packages (e.g. Hugging Face Spaces).
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30
 SQLAlchemy>=2.0,<3

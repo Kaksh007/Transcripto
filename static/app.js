@@ -478,7 +478,7 @@ async function loadHistory() {
     nextBtn.disabled = page >= pages;
   } catch (err) {
     listEl.innerHTML = "";
-    listEl.append(el("div", "empty", `Could not load history: ${err.message}`));
+    listEl.append(el("div", "empty-rows", `Could not load history: ${err.message}`));
   }
 }
 

@@ -25,7 +25,7 @@ Whisper transcribes whole clips rather than streaming words. The browser splits 
 - **Speech-to-text:** [Oriserve/Whisper-Hindi2Hinglish-Swift](https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Swift) (Whisper Base fine-tuned on Indian Hindi/English, Apache-2.0) via [faster-whisper](https://github.com/SYSTRAN/faster-whisper), int8 on CPU
 - **Read-aloud:** browser `speechSynthesis`
 - **Frontend:** vanilla JS + AudioWorklet, no build step
-- **Hosting:** Vercel (serverless) or any Docker host
+- **Hosting:** Vercel (app) + Neon (PostgreSQL); Docker for local development
 
 ## Project structure
 
@@ -41,9 +41,8 @@ app/
 static/                       index.html, app.js (incl. sentence detection), player.js, styles.css, pcm-worklet.js
 tests/test_api.py             CRUD, transcribe and recording tests
 run.py                        start the server (python run.py)
-scripts/deploy_space.py       upload to a Hugging Face Space
 vercel.json, .python-version  Vercel settings
-Dockerfile, docker-compose.yml, render.yaml
+Dockerfile, docker-compose.yml  local run with PostgreSQL
 ```
 
 ## API
@@ -86,7 +85,7 @@ ct2-transformers-converter --model Oriserve/Whisper-Hindi2Hinglish-Swift \
   --output_dir models/swift-ct2-int8 --quantization int8 \
   --copy_files tokenizer.json preprocessor_config.json
 
-python run.py                           # http://localhost:7860
+python run.py                           # http://localhost:8000
 ```
 
 The default database is SQLite, so Postgres isn't needed locally. Run the tests with `pytest`.
@@ -119,11 +118,6 @@ hf upload <hf-user>/whisper-hindi2hinglish-swift-ct2 models/swift-ct2-int8 . --r
 3. Deploy. `vercel.json` runs the function in Singapore (`sin1`, next to Neon) and keeps tests and deploy files out of the bundle; `.python-version` pins Python 3.12.
 
 Vercel's free Hobby plan includes 4 active CPU-hours a month (about 1–1.5 CPU-seconds per transcribed sentence). Each sentence takes about 2–3 s end to end (measured from India). The first request after the function has been idle also downloads and loads the model, which adds a few seconds.
-
-### Other hosts
-
-- **Docker** (Render, Cloud Run, a VM): build the `Dockerfile` (it converts the model during the build) and set `DATABASE_URL`. The container listens on `$PORT` (default 8000). `render.yaml` is a ready Render Blueprint; note Render's free plan has 0.1 CPU, so each sentence takes ~10 s.
-- **Hugging Face Space** (CPU hardware needs PRO): `python scripts/deploy_space.py --space <user>/transcripto --set-db-secret`.
 
 ## Configuration
 

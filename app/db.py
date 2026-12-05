@@ -5,7 +5,7 @@ from .config import get_settings
 
 
 def normalise_url(url: str) -> str:
-    """Neon/Render hand out postgres:// or postgresql:// URLs; use the psycopg 3 driver."""
+    """Hosts such as Neon hand out postgres:// or postgresql:// URLs; use the psycopg 3 driver."""
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
     if url.startswith("postgresql://"):
